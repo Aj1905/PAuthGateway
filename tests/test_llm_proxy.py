@@ -83,6 +83,53 @@ def test_proxy_forwards_key_body_and_relays_response(upstream):
         _Handler.llm_upstream = prev
 
 
+def test_proxy_relays_each_event_while_upstream_keeps_stream_open():
+    first = b"data: first\n\n"
+    second = b"data: second\n\n"
+    allow_second_event = threading.Event()
+
+    class StreamingUpstream(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.write_chunk(first)
+            if allow_second_event.wait(timeout=10):
+                self.write_chunk(second)
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+
+        def write_chunk(self, payload):
+            self.wfile.write(f"{len(payload):X}\r\n".encode() + payload + b"\r\n")
+            self.wfile.flush()
+
+    upstream = _serve(StreamingUpstream)
+
+    class GatewayHandler(_Handler):
+        llm_upstream = f"http://127.0.0.1:{upstream.server_port}"
+
+    gateway = _serve(GatewayHandler)
+    conn = http.client.HTTPConnection("127.0.0.1", gateway.server_port, timeout=2)
+    try:
+        conn.request("GET", "/v1/messages")
+        response = conn.getresponse()
+        assert response.status == 200
+        assert response.getheader("Content-Type") == "text/event-stream"
+        assert response.read(len(first)) == first
+        allow_second_event.set()
+        assert response.read() == second
+    finally:
+        allow_second_event.set()
+        conn.close()
+        gateway.shutdown()
+        gateway.server_close()
+        upstream.shutdown()
+        upstream.server_close()
+
+
 def test_proxy_disabled_by_default_is_404():
     prev, _Handler.auth = _Handler.llm_upstream, None
     _Handler.llm_upstream = None

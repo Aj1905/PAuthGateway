@@ -519,7 +519,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             while True:
-                chunk = resp.read(8192)
+                # A short event must reach the client while the upstream is idle.
+                chunk = resp.read1(8192)
                 if not chunk:
                     break
                 self.wfile.write(chunk)
