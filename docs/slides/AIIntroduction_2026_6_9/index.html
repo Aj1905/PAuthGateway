@@ -1432,7 +1432,9 @@
   function show(n) {
     n = Math.max(0, Math.min(slides.length - 1, n));
     slides.forEach((s, i) => {
-      s.classList.toggle('active', i === n);
+      const active = i === n;
+      s.classList.toggle('active', active);
+      s.inert = !active;
     });
     pageno.textContent = `${n + 1} / ${slides.length}`;
     progress.style.width = `${((n + 1) / slides.length) * 100}%`;

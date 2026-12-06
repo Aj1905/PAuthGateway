@@ -9,10 +9,14 @@ operator-facing and may quote operand values).
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 import threading
 import urllib.error
 import urllib.request
 from http.server import HTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -185,3 +189,51 @@ def test_http_health_reports_audit_persistence_flag(tmp_path):
     finally:
         http_server._Handler.audit_log = None
         srv.shutdown()
+
+
+@pytest.mark.parametrize("token", ["", "test-hook-token"])
+def test_hooks_submit_prompt_and_permitted_tool_call(token, monkeypatch, tmp_path):
+    bash = shutil.which("bash")
+    if not bash or not shutil.which("curl") or not Path("/usr/bin/python3").is_file():
+        pytest.skip("Claude Code hooks require Bash, curl, and /usr/bin/python3")
+
+    srv = _start_server()
+    if token:
+        monkeypatch.setattr(http_server._Handler, "auth",
+                            http_server.TokenAuth({"operator": token}))
+    env = {
+        **{
+            name: value for name, value in os.environ.items()
+            if not name.startswith(("GATEWAY_", "PAUTH_"))
+        },
+        "CURL_HOME": str(tmp_path),
+        "NO_PROXY": "127.0.0.1",
+        "no_proxy": "127.0.0.1",
+        "GATEWAY_URL": f"http://127.0.0.1:{srv.server_port}",
+        "GATEWAY_AUTH_TOKEN": token,
+        "GATEWAY_MODE": "strict",
+        "PAUTH_PLANNER_STRATEGY": "deterministic",
+    }
+    hooks = Path(__file__).resolve().parents[1] / "gateway" / "hooks"
+    session_id = "hook-shopping"
+    try:
+        for hook, payload, expected in (
+            ("submit_prompt.sh", {"prompt": ACCEPTED_PROMPT}, "prompt accepted"),
+            ("pretool.sh", {
+                "tool_name": "get_product_details",
+                "tool_input": {"name": "Aurora Noise Cancelling Headphones"},
+            }, "permitted"),
+        ):
+            result = subprocess.run(
+                [bash, str(hooks / hook)],
+                input=json.dumps({"session_id": session_id, **payload}),
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=45,
+            )
+            assert result.returncode == 0, result.stderr
+            assert expected in result.stderr
+    finally:
+        srv.shutdown()
+        srv.server_close()
